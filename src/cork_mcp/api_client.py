@@ -179,3 +179,38 @@ def _retry_after_seconds(response: httpx.Response) -> float | None:
         return float(value)
     except ValueError:
         return None
+
+
+class GeneratedClient:
+    """Adapter for spec-generated tools (tools/generated.py): one generic request, body only.
+
+    Only GET is retried (429/5xx/network). Any other method is sent exactly once so a
+    write can never run twice; a 429 on a write is reported, not retried.
+    """
+
+    def __init__(self, client: "CorkClient") -> None:
+        self._client = client
+
+    async def request(self, method: str, path: str, *, params=None, json_body=None, headers=None, **_unused: Any) -> Any:
+        if not path.startswith("/"):
+            raise CorkApiError("Invalid path", status_code=400)
+        query = {k: v for k, v in (params or {}).items() if v is not None}
+        if method == "GET":
+            try:
+                return await self._client._get(path, query)  # noqa: SLF001 - same package
+            except CorkApiError as exc:
+                if exc.status_code is None:  # timeout/connection failure: generated tools map this to upstream_error
+                    raise httpx.TransportError(exc.message) from exc
+                raise
+        try:
+            response = await self._client._http.request(method, path, params=query, json=json_body, headers=headers)  # noqa: SLF001
+        except httpx.HTTPError as exc:
+            raise CorkApiError(f"Network error calling Cork: {type(exc).__name__}", status_code=None) from exc
+        if response.status_code >= 400:
+            raise CorkApiError(f"Cork returned HTTP {response.status_code}", status_code=response.status_code)
+        if not response.content or not response.content.strip():
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            return {"raw_response": response.text[:2000]}

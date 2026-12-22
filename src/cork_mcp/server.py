@@ -106,7 +106,7 @@ async def _health(_request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
-def create_mcp() -> FastMCP:
+def create_mcp(check_grant=None) -> FastMCP:
     mcp = FastMCP(
         name="cork-mcp",
         instructions=INSTRUCTIONS,
@@ -126,6 +126,17 @@ def create_mcp() -> FastMCP:
     warranty.register(mcp, has_credential, get_client)
     compliance.register(mcp, has_credential, get_client)
     vulnerabilities.register(mcp, has_credential, get_client)
+
+    # Spec-generated tools: every one (reads included) is off by default and is only
+    # registered when the server supplies check_grant (explicit-grant gate).
+    from cork_mcp.api_client import GeneratedClient
+    from cork_mcp.tools import generated
+
+    def generated_factory():
+        client = get_client()
+        return None if client is None else GeneratedClient(client)
+
+    generated.register(mcp, generated_factory, check_grant=check_grant)
 
     return mcp
 
