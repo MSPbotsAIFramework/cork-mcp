@@ -141,7 +141,7 @@ def create_mcp(check_grant=None) -> FastMCP:
     return mcp
 
 
-def create_app() -> Starlette:
+def create_app(check_grant=None) -> Starlette:
     """Build the single ASGI app serving both /health and /mcp.
 
     Using FastMCP's own `streamable_http_app()` (rather than Mount()-ing it
@@ -149,7 +149,7 @@ def create_app() -> Starlette:
     lifespan is already the app's lifespan -- the Mount() lifespan pitfall
     from SOP SS7 ("Task group is not initialized") does not apply here.
     """
-    mcp = create_mcp()
+    mcp = create_mcp(check_grant)
     app = mcp.streamable_http_app()
     app.add_middleware(BaseHTTPMiddleware, dispatch=_credential_middleware)
     return app
