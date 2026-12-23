@@ -14,6 +14,8 @@ design" for the citation. Cork itself publishes no public developer portal.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from typing import Any
 
 import httpx
@@ -73,8 +75,15 @@ class CorkClient:
                 await asyncio.sleep(_backoff_seconds(attempt))
                 continue
 
+            if response.status_code == 204 or (response.status_code < 300 and not response.content.strip()):
+                return {}
+            if 300 <= response.status_code < 400:  # redirects are not followed and are no answer
+                raise CorkApiError(f"Cork answered HTTP {response.status_code} (redirect)", status_code=response.status_code)
             if response.status_code < 400:
-                return response.json()
+                try:
+                    return response.json()
+                except ValueError as exc:
+                    raise CorkApiError("Cork answered with a body that is not JSON", status_code=response.status_code) from exc
 
             if response.status_code in (429, 500, 502, 503, 504) and attempt < MAX_RETRY_ATTEMPTS - 1:
                 last_error = CorkApiError(
@@ -179,3 +188,86 @@ def _retry_after_seconds(response: httpx.Response) -> float | None:
         return float(value)
     except ValueError:
         return None
+
+
+_SECRETISH = re.compile(r"pass|pwd|secret|token|(api|access|secret|private|auth|license|ssh|signing|client)_?key|credential|pin|auth|community|cert|private", re.IGNORECASE)
+
+
+def _leaves(o: Any, out: list, hot: bool = False) -> list:
+    """Scalar values of a request body that may be secrets: all under a secret-like key, else only long strings."""
+    if isinstance(o, dict):
+        for k, v in o.items():
+            _leaves(v, out, hot or bool(_SECRETISH.search(str(k))))
+    elif isinstance(o, list):
+        for v in o:
+            _leaves(v, out, hot)
+    elif isinstance(o, bool) or o is None:
+        pass
+    elif isinstance(o, (str, int, float)):
+        t = str(o)
+        if (hot and len(t) >= 2) or len(t) >= 12:
+            out.append(t)
+    return out
+
+
+def _reason(response: httpx.Response, status: int, sent: Any) -> str:
+    """Cork's own reason for a refusal, without any value that was sent in the request body."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    text = ""
+    if isinstance(data, dict):
+        for k in ("detail", "message", "error", "title", "errors"):
+            v = data.get(k)
+            if isinstance(v, (str, list, dict)) and v:
+                text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                break
+    elif data is None:
+        text = response.text or ""
+    for leaf in sorted(set(_leaves(sent, [])), key=len, reverse=True):
+        for form in (leaf, json.dumps(leaf)[1:-1], json.dumps(leaf, ensure_ascii=False)[1:-1]):
+            text = text.replace(form, "***")
+    text = text[:300]
+    return f"Cork returned HTTP {status}: {text}" if text else f"Cork returned HTTP {status}"
+
+
+class GeneratedClient:
+    """Adapter for spec-generated tools (tools/generated.py): one generic request, body only.
+
+    Only GET is retried (429/5xx/network). Any other method is sent exactly once so a
+    write can never run twice; a 429 on a write is reported, not retried.
+    """
+
+    def __init__(self, client: "CorkClient") -> None:
+        self._client = client
+
+    async def request(self, method: str, path: str, *, params=None, json_body=None, headers=None, **_unused: Any) -> Any:
+        if not path.startswith("/"):
+            raise CorkApiError("Invalid path", status_code=400)
+        query = {k: v for k, v in (params or {}).items() if v is not None}
+        if method == "GET":
+            try:
+                return await self._client._get(path, query)  # noqa: SLF001 - same package
+            except CorkApiError as exc:
+                if exc.status_code is None:  # timeout/connection failure: generated tools map this to upstream_error
+                    raise httpx.TransportError(exc.message) from exc
+                raise
+        try:
+            response = await self._client._http.request(  # noqa: SLF001
+                method, path, params=query, json=json_body, headers=headers, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise CorkApiError(f"Network error calling Cork: {type(exc).__name__}", status_code=None) from exc
+        status = response.status_code
+        if status >= 400:
+            raise CorkApiError(_reason(response, status, json_body), status_code=status)
+        if status >= 300:  # redirect: never followed, so the outcome is unknown
+            raise CorkApiError(f"Cork answered HTTP {status} (redirect)", status_code=status)
+        if not response.content or not response.content.strip():
+            if status == 204:
+                return {"ok": True, "http_status": 204}
+            return None  # a 200 with no content confirms nothing
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise CorkApiError("Cork answered with a body that is not JSON", status_code=status) from exc

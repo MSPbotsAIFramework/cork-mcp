@@ -106,7 +106,7 @@ async def _health(_request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
-def create_mcp() -> FastMCP:
+def create_mcp(check_grant=None) -> FastMCP:
     mcp = FastMCP(
         name="cork-mcp",
         instructions=INSTRUCTIONS,
@@ -127,10 +127,21 @@ def create_mcp() -> FastMCP:
     compliance.register(mcp, has_credential, get_client)
     vulnerabilities.register(mcp, has_credential, get_client)
 
+    # Spec-generated tools: every one (reads included) is off by default and is only
+    # registered when the server supplies check_grant (explicit-grant gate).
+    from cork_mcp.api_client import GeneratedClient
+    from cork_mcp.tools import generated
+
+    def generated_factory():
+        client = get_client()
+        return None if client is None else GeneratedClient(client)
+
+    generated.register(mcp, generated_factory, check_grant=check_grant)
+
     return mcp
 
 
-def create_app() -> Starlette:
+def create_app(check_grant=None) -> Starlette:
     """Build the single ASGI app serving both /health and /mcp.
 
     Using FastMCP's own `streamable_http_app()` (rather than Mount()-ing it
@@ -138,7 +149,7 @@ def create_app() -> Starlette:
     lifespan is already the app's lifespan -- the Mount() lifespan pitfall
     from SOP SS7 ("Task group is not initialized") does not apply here.
     """
-    mcp = create_mcp()
+    mcp = create_mcp(check_grant)
     app = mcp.streamable_http_app()
     app.add_middleware(BaseHTTPMiddleware, dispatch=_credential_middleware)
     return app
