@@ -75,8 +75,10 @@ class CorkClient:
                 await asyncio.sleep(_backoff_seconds(attempt))
                 continue
 
-            if response.status_code == 204 or (response.status_code < 400 and not response.content.strip()):
+            if response.status_code == 204 or (response.status_code < 300 and not response.content.strip()):
                 return {}
+            if 300 <= response.status_code < 400:  # redirects are not followed and are no answer
+                raise CorkApiError(f"Cork answered HTTP {response.status_code} (redirect)", status_code=response.status_code)
             if response.status_code < 400:
                 try:
                     return response.json()

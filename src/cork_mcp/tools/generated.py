@@ -287,8 +287,8 @@ def slim(o: Any, depth: int = 0, refs: frozenset = frozenset(), traits: bool = F
         return out
     if isinstance(o, list):
         o = [v for v in o if not _held(v, refs, strict)]
-        items = [slim(v, depth + 1, refs, traits, strict, hint) for v in o[:MAX_ITEMS]]
-        if len(o) > MAX_ITEMS:
+        items = [slim(v, depth + 1, refs, traits, strict, hint) for v in (o if _FULL.get() else o[:MAX_ITEMS])]
+        if len(o) > MAX_ITEMS and not _FULL.get():
             items.append({"_truncated": f"{len(o) - MAX_ITEMS} more items omitted; {hint or _more_hint()}"})
         return items
     if isinstance(o, str) and len(o) > MAX_STR and not _FULL.get():

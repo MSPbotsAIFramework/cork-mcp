@@ -139,3 +139,12 @@ async def test_reason_redacts_escaped_short_and_before_cut(monkeypatch):
     assert "Sup3r" not in out and "pw1" not in out
     _send(monkeypatch, lambda r: httpx.Response(400, json={"errors": {"name": ["Zebra not allowed"]}}, request=r))
     assert "Zebra" in json.dumps(await _run("cork_connect_integration", {"body": body}))
+
+
+@pytest.mark.asyncio
+async def test_get_redirect_is_error_and_secret_list_whole(monkeypatch):
+    _send(monkeypatch, lambda r: httpx.Response(302, headers={"location": "https://x/y"}, request=r))
+    assert "error" in _text(await _APP.call_tool("cork_get_partners", {}))
+    _send(monkeypatch, lambda r: httpx.Response(200, json={"steps": [f"s{i}" for i in range(80)]}, request=r))
+    text = _text(await _APP.call_tool("cork_get_installer_setup", {"vendor_key": "v", "package_manager_key": "WINGET"}))
+    assert "s79" in text and "_truncated" not in text
